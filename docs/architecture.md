@@ -48,6 +48,8 @@ Same-timestamp order is fixed: acquisitions (rank 0), then transfers (1), then d
 - Lots are per wallet, as required from 2025 under Rev. Proc. 2024-28. The method is set per wallet.
 - Holding period: long term only if disposed after the one-year anniversary (`holding_term`). Feb 29 acquisitions roll to Feb 28.
 - Transfers between your own wallets are not taxable. The network fee's basis is added to the received lots. This is a documented choice; some advisers treat the fee as a small disposal instead. Revisit if guidance or H.R. 10357 changes it.
+- Outputs from a transaction you funded yourself are change or a self-transfer, so the chain watcher never books them as income.
+- The sell simulator nets short-term against long-term results (IRC 1222) and values a net loss as a deduction of at most $3,000 (IRC 1211(b)). It looks at the one sale only, not your other gains and losses.
 - Disposal fees reduce proceeds. Net proceeds are split pro rata across the lots relieved.
 - All money and BTC math uses `Decimal`. BTC to 8 places, USD to cents at the edges.
 

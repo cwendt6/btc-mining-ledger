@@ -59,15 +59,15 @@ def replay(con, as_of: datetime | None = None) -> tuple[LotEngine, list[LotRelie
     cutoff = as_of or datetime.max
     events = con.execute(
         """
-        SELECT ts, 0 AS ord, 'income' AS kind, id, wallet, NULL, qty, fmv_usd, NULL, NULL
+        SELECT ts, 0 AS ord, 'income' AS kind, id, wallet, NULL, qty, fmv_usd, NULL, NULL, asset
           FROM income_events WHERE kind <> 'reward_noncash'
         UNION ALL
-        SELECT ts, 0, 'buy', id, wallet, NULL, qty, cost_usd, NULL, NULL FROM purchases
+        SELECT ts, 0, 'buy', id, wallet, NULL, qty, cost_usd, NULL, NULL, asset FROM purchases
         UNION ALL
-        SELECT ts, 1, 'transfer', id, from_wallet, to_wallet, qty, NULL, fee_qty, NULL
+        SELECT ts, 1, 'transfer', id, from_wallet, to_wallet, qty, NULL, fee_qty, NULL, asset
           FROM transfers
         UNION ALL
-        SELECT ts, 2, 'dispose', id, wallet, NULL, qty, proceeds_usd, fees_usd, lot_ids
+        SELECT ts, 2, 'dispose', id, wallet, NULL, qty, proceeds_usd, fees_usd, lot_ids, asset
           FROM disposals
         ORDER BY 1, 2, 4
         """
@@ -75,19 +75,26 @@ def replay(con, as_of: datetime | None = None) -> tuple[LotEngine, list[LotRelie
 
     engine = LotEngine()
     realized: list[LotRelief] = []
-    for ts, _, kind, eid, wallet, to_wallet, qty, usd, extra, lot_ids in events:
+    for ts, _, kind, eid, wallet, to_wallet, qty, usd, extra, lot_ids, asset in events:
         if ts > cutoff:
             break
         qty = _d(qty)
         if kind in ("income", "buy"):
             origin = Origin.MINED if kind == "income" else Origin.BOUGHT
-            engine.add_lot(wallet, _day(ts), qty, _d(usd), origin=origin, lot_id=eid)
+            engine.add_lot(wallet, _day(ts), qty, _d(usd), origin=origin, asset=asset, lot_id=eid)
         elif kind == "transfer":
-            engine.transfer(wallet, to_wallet, qty, fee_qty=_d(extra or 0))
+            engine.transfer(wallet, to_wallet, qty, fee_qty=_d(extra or 0), asset=asset)
         else:
             method = Method(methods.get(wallet, "fifo"))
             ids = lot_ids.split(",") if lot_ids else None
             realized += engine.dispose(
-                wallet, qty, _day(ts), _d(usd), _d(extra or 0), method=method, lot_ids=ids
+                wallet,
+                qty,
+                _day(ts),
+                _d(usd),
+                _d(extra or 0),
+                method=method,
+                lot_ids=ids,
+                asset=asset,
             )
     return engine, realized

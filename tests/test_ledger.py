@@ -1,14 +1,18 @@
 import json
-from datetime import date, datetime
+import time
+from datetime import UTC, date, datetime
 from decimal import Decimal as D
 from pathlib import Path
 
 import duckdb
+import pytest
+from typer.testing import CliRunner
 
+from ledger import cli
 from ledger.connectors.chain import payouts_from_txs
 from ledger.importer import import_payouts
 from ledger.prices import parse_historical_price
-from ledger.simulator import TaxRates, simulate_sale
+from ledger.simulator import TaxRates, estimate_tax, simulate_sale
 from spine import LotEngine, Method, db
 
 FIX = Path(__file__).parent / "fixtures"
@@ -36,8 +40,9 @@ def test_payouts_from_txs_skips_unconfirmed_and_other_outputs():
 
 
 class FakeWatcher:
-    def payouts(self, address):
-        return payouts_from_txs(json.loads((FIX / "address_txs.json").read_text()), address)
+    def payouts(self, address, own_addresses=()):
+        txs = json.loads((FIX / "address_txs.json").read_text())
+        return payouts_from_txs(txs, address, own_addresses)
 
 
 class FakePrices:
@@ -98,3 +103,81 @@ def test_simulator_splits_terms_and_estimates_tax():
     assert r.federal_tax == D("114.00")  # 600*.15 + 100*.24
     assert r.state_tax == D("21.00")
     assert e.balance("w") == D("0.02")  # real book untouched
+
+
+def _tx(txid, from_addr, outs):
+    return {
+        "txid": txid,
+        "status": {"confirmed": True, "block_time": 1758000000},
+        "vin": [{"is_coinbase": False, "prevout": {"scriptpubkey_address": from_addr}}],
+        "vout": [{"scriptpubkey_address": a, "value": v} for a, v in outs],
+    }
+
+
+def test_change_and_self_transfers_are_not_income():
+    txs = [
+        _tx("spend", ADDR, [("bc1qexchange", 40000), (ADDR, 9000)]),  # change back to us
+        _tx("move", "bc1qmycold", [(ADDR, 70000)]),  # from another of our wallets
+        _tx("payout", "bc1qpool", [(ADDR, 5000)]),
+    ]
+    assert [p.id for p in payouts_from_txs(txs, ADDR, {"bc1qmycold"})] == ["payout:0"]
+    assert [p.id for p in payouts_from_txs(txs, ADDR)] == ["move:0", "payout:0"]
+
+
+RATES = TaxRates(federal_ordinary=D("0.24"), federal_ltcg=D("0.15"), state=D("0.03"))
+
+
+@pytest.mark.parametrize(
+    ("st", "lt", "fed", "state"),
+    [
+        ("100", "600", "114.00", "21.00"),  # both gains: each at its own rate
+        ("1000", "-600", "96.00", "12.00"),  # 400 left, still short-term
+        ("-600", "1000", "60.00", "12.00"),  # 400 left, still long-term
+        ("-500", "-500", "-240.00", "-30.00"),  # net loss deducts at the ordinary rate
+        ("-9000", "1000", "-720.00", "-90.00"),  # deduction capped at 3,000
+    ],
+)
+def test_estimate_tax_nets_short_and_long(st, lt, fed, state):
+    assert estimate_tax(D(st), D(lt), RATES) == (D(fed), D(state))
+
+
+def test_replay_keeps_assets_apart():
+    con = mem()
+    db.upsert_wallet(con, "w", "exchange")
+    con.execute("INSERT INTO purchases VALUES ('b1', '2025-01-01', 'w', 'BTC', 0.01, 900)")
+    con.execute("INSERT INTO purchases VALUES ('e1', '2025-01-02', 'w', 'ETH', 2, 6000)")
+    con.execute("INSERT INTO disposals VALUES ('d1', '2025-06-01', 'w', 'ETH', 1, 3500, 0, NULL)")
+    engine, realized = db.replay(con)
+    assert engine.balance("w") == D("0.01")
+    assert engine.balance("w", "ETH") == D("1")
+    assert realized[0].basis_usd == D("3000")
+
+
+def test_sell_sim_asks_for_the_current_utc_hour(tmp_path, monkeypatch):
+    asked = []
+
+    class Prices:
+        def __init__(self, *a):
+            pass
+
+        def usd_at(self, ts):
+            asked.append(ts)
+            return D("100000")
+
+    monkeypatch.setenv("TZ", "America/Indiana/Indianapolis")
+    time.tzset()
+    monkeypatch.setattr(cli, "PriceService", Prices)
+    cfg = tmp_path / "ledger.toml"
+    cfg.write_text(f'db_path = "{tmp_path / "l.duckdb"}"\n[[wallets]]\nname = "w"\nkind = "x"\n')
+    con = db.connect(tmp_path / "l.duckdb")
+    con.execute("INSERT INTO purchases VALUES ('b1', '2025-01-01', 'w', 'BTC', 0.01, 900)")
+    con.close()
+    try:
+        args = ["sell-sim", "--wallet", "w", "--qty", "0.001", "--config", str(cfg)]
+        r = CliRunner().invoke(cli.app, args)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert r.exit_code == 0, r.output
+    now = datetime.now(UTC).replace(tzinfo=None)
+    assert abs((now - asked[0]).total_seconds()) < 2 * 3600

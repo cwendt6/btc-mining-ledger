@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import os
 import tomllib
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -60,10 +60,13 @@ def import_cmd(config: str = typer.Option(None)):
     con = open_db(cfg)
     base = cfg.get("mempool_url", "https://mempool.space")
     watcher, prices = ChainWatcher(base), PriceService(con, base)
+    own = {w["address"] for w in cfg.get("wallets", []) if w.get("address")}
     for w in cfg.get("wallets", []):
         if not w.get("address") or "..." in w["address"]:
             continue
-        r = import_payouts(con, w["name"], w["address"], w.get("source", "manual"), watcher, prices)
+        r = import_payouts(
+            con, w["name"], w["address"], w.get("source", "manual"), watcher, prices, own
+        )
         console.print(
             f"{r.wallet}: {r.new} new payouts ({r.btc} BTC, {_money(r.usd)}), "
             f"{r.skipped} already booked"
@@ -131,7 +134,7 @@ def sell_sim(
         Decimal(price)
         if price
         else PriceService(con, cfg.get("mempool_url", "https://mempool.space")).usd_at(
-            datetime.now().replace(minute=0, second=0)
+            datetime.now(UTC).replace(tzinfo=None, minute=0, second=0)
         )
     )
     if compare:
