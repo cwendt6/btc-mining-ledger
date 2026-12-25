@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -20,11 +21,17 @@ class ImportResult:
 
 
 def import_payouts(
-    con, wallet: str, address: str, source: str, watcher: ChainWatcher, prices: PriceService
+    con,
+    wallet: str,
+    address: str,
+    source: str,
+    watcher: ChainWatcher,
+    prices: PriceService,
+    own_addresses: Collection[str] = (),
 ) -> ImportResult:
     new = skipped = 0
     btc = usd = Decimal(0)
-    for p in watcher.payouts(address):
+    for p in watcher.payouts(address, own_addresses):
         fmv = (p.qty_btc * prices.usd_at(p.ts)).quantize(Decimal("0.01"), ROUND_HALF_UP)
         added = db.insert_income(
             con,

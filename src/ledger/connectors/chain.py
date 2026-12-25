@@ -3,11 +3,14 @@
 BasedMining and OCEAN both pay straight to your BTC address, so every confirmed output
 paid to a payout address is booked as mining income at that moment's price.
 Pool APIs are only used to label and cross-check these payouts.
+
+Transactions that spend from one of your own addresses are skipped: their outputs back to
+you are change or a transfer between wallets, not income.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -28,12 +31,27 @@ class Payout:
     coinbase: bool
 
 
-def payouts_from_txs(txs: list[dict], address: str) -> list[Payout]:
-    """Confirmed outputs paid to `address`. Unconfirmed txs are skipped until they confirm."""
+def _spends_from(tx: dict, addresses: Collection[str]) -> bool:
+    return any(
+        (v.get("prevout") or {}).get("scriptpubkey_address") in addresses for v in tx.get("vin", [])
+    )
+
+
+def payouts_from_txs(
+    txs: list[dict], address: str, own_addresses: Collection[str] = ()
+) -> list[Payout]:
+    """Confirmed outputs paid to `address` by someone else.
+
+    Unconfirmed txs are skipped until they confirm. Txs funded by `address` or any of
+    `own_addresses` are skipped because change and self-transfers are not income.
+    """
+    own = {address, *own_addresses}
     out = []
     for tx in txs:
         status = tx.get("status", {})
         if not status.get("confirmed"):
+            continue
+        if _spends_from(tx, own):
             continue
         is_cb = any(v.get("is_coinbase") for v in tx.get("vin", []))
         ts = datetime.fromtimestamp(status["block_time"], tz=UTC).replace(tzinfo=None)
@@ -72,9 +90,9 @@ class ChainWatcher:
             r.raise_for_status()
             page = r.json()
 
-    def payouts(self, address: str) -> list[Payout]:
+    def payouts(self, address: str, own_addresses: Collection[str] = ()) -> list[Payout]:
         seen: dict[str, Payout] = {}
         for page in self._pages(address):
-            for p in payouts_from_txs(page, address):
+            for p in payouts_from_txs(page, address, own_addresses):
                 seen[p.id] = p
         return sorted(seen.values(), key=lambda p: p.ts)

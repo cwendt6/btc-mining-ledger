@@ -16,6 +16,11 @@ from spine import LotEngine, LotRelief, Method, Term
 CENT = Decimal("0.01")
 
 
+# IRC 1211(b): net capital losses offset at most $3,000 of other income per year
+# ($1,500 if married filing separately). The rest carries forward.
+CAPITAL_LOSS_LIMIT = Decimal(3000)
+
+
 @dataclass(frozen=True)
 class TaxRates:
     federal_ordinary: Decimal = Decimal("0.24")  # your marginal bracket for short-term gains
@@ -49,6 +54,24 @@ class SaleResult:
         return self.proceeds_usd - self.total_tax
 
 
+def estimate_tax(st: Decimal, lt: Decimal, rates: TaxRates) -> tuple[Decimal, Decimal]:
+    """(federal, state) tax on this sale alone, before any other gains or losses you have.
+
+    Short and long results net against each other first (IRC 1222), so a long-term loss
+    offsets a short-term gain at the ordinary rate. A net loss is valued as an ordinary
+    deduction up to CAPITAL_LOSS_LIMIT and comes back as a negative tax.
+    """
+    net = st + lt
+    if net < 0:
+        deductible = max(net, -CAPITAL_LOSS_LIMIT)
+        return deductible * rates.federal_ordinary, deductible * (rates.state + rates.county)
+    if st < 0 or lt < 0:  # one side absorbs the other; what is left keeps its own character
+        fed = net * (rates.federal_ordinary if st > 0 else rates.federal_ltcg)
+    else:
+        fed = st * rates.federal_ordinary + lt * rates.federal_ltcg
+    return fed + net * rates.niit, net * (rates.state + rates.county)
+
+
 def simulate_sale(
     engine: LotEngine,
     wallet: str,
@@ -66,8 +89,7 @@ def simulate_sale(
     reliefs = trial.dispose(wallet, qty, on, proceeds, fees_usd, method=method, lot_ids=lot_ids)
     st = sum((r.gain_usd for r in reliefs if r.term is Term.SHORT), Decimal(0))
     lt = sum((r.gain_usd for r in reliefs if r.term is Term.LONG), Decimal(0))
-    fed = st * rates.federal_ordinary + lt * rates.federal_ltcg + (st + lt) * rates.niit
-    state = (st + lt) * (rates.state + rates.county)
+    fed, state = estimate_tax(st, lt, rates)
     q = lambda x: x.quantize(CENT, ROUND_HALF_UP)  # noqa: E731
     return SaleResult(
         qty=qty,
