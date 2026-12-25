@@ -6,7 +6,6 @@ Disposals relieve lots by FIFO, HIFO or specific ID and return one LotRelief per
 
 from __future__ import annotations
 
-import itertools
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -32,7 +31,7 @@ def holding_term(acquired_on: date, disposed_on: date) -> Term:
 class LotEngine:
     def __init__(self) -> None:
         self._lots: dict[str, list[Lot]] = defaultdict(list)
-        self._ids = itertools.count(1)
+        self._last_id = 0  # a plain int, so deepcopy works (itertools.count can't on 3.14)
 
     # ---- reads -------------------------------------------------------------
     def open_lots(self, wallet: str | None = None, asset: str = "BTC") -> list[Lot]:
@@ -63,8 +62,11 @@ class LotEngine:
     ) -> Lot:
         if qty <= ZERO:
             raise ValueError("qty must be positive")
+        if lot_id is None:
+            self._last_id += 1
+            lot_id = f"L{self._last_id:05d}"
         lot = Lot(
-            id=lot_id or f"L{next(self._ids):05d}",
+            id=lot_id,
             wallet=wallet,
             asset=asset,
             acquired_on=acquired_on,
